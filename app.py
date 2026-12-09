@@ -5,6 +5,7 @@ from io import StringIO
 import json
 from pathlib import Path
 
+import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -79,81 +80,196 @@ def score_sample(payload):
     data = read_records(payload, model["features"])
     return data, score_records(data, model, nodes)
 
+STYLE = """
+<style>
+.stApp { background: #f2f6fa; color: #15283e; }
+.stApp > header { background: #f2f6fa; }
+.block-container { max-width: 1240px; padding-top: 2.5rem; padding-bottom: 3rem; }
+[data-testid="stVerticalBlockBorderWrapper"], [data-testid="stLayoutWrapper"] {
+    min-width: 0;
+}
+.aps-hero {
+    border-radius: 20px;
+    padding: clamp(1.3rem, 4vw, 2.8rem);
+    background: linear-gradient(120deg, #112641 18%, #17455e 72%, #195669);
+    color: #f7fcff;
+    margin-bottom: 0.45rem;
+}
+.aps-hero .aps-course {
+    margin: 0 0 0.65rem;
+    color: #a8e1e4;
+    font-size: 0.8rem;
+    font-weight: 700;
+    letter-spacing: 0.055em;
+}
+.aps-hero h1 {
+    margin: 0;
+    padding: 0;
+    color: white;
+    line-height: 1.09;
+    font-size: clamp(1.95rem, 5vw, 3.25rem);
+    letter-spacing: -0.04em;
+}
+.aps-hero .aps-subtitle { margin: 0.75rem 0 0; color: #e2eef5; max-width: 43rem; }
+.aps-hero .aps-method { margin: 1.35rem 0 0; color: #c6dee9; font-size: .88rem; }
+.aps-hero .aps-method strong { color: #ffffff; }
+[data-testid="stMetric"] {
+    background: #fff;
+    border: 1px solid #dbe5ed;
+    border-radius: 14px;
+    padding: 0.8rem 1rem;
+    height: 100%;
+}
+[data-testid="stMetricLabel"] p { color: #38526b; font-weight: 600; }
+[data-testid="stMetricValue"] { color: #142f47; font-weight: 720; }
+[data-testid="stRadio"] label p { font-weight: 600; }
+.aps-record {
+    padding: 0.7rem 0.85rem;
+    margin-bottom: 0.5rem;
+    border-radius: 8px;
+    background: #ebf1f6;
+    color: #24445f;
+    font-weight: 650;
+}
+.aps-record.flagged { background: #fff0cf; color: #593a00; }
+</style>
+"""
+
 
 def show_dashboard():
     st.set_page_config(page_title="Scania APS Inspection Priorities", layout="wide")
-    st.caption("CSE431 MACHINE LEARNING · GROUP 10 · DAFFODIL INTERNATIONAL UNIVERSITY")
-    st.title("Scania APS Inspection Priorities")
-    st.write("Score truck fault records and prioritize them for air pressure system inspection.")
     model, nodes = load_model()
     cutoff = model["cutoff"]
-    st.caption(f"Tuned Extra Trees · Validation-selected inspection cutoff {cutoff:.6f}")
+    st.html(STYLE)
+    st.html(f"""
+        <section class="aps-hero" aria-labelledby="aps-page-title">
+            <p class="aps-course">CSE431 MACHINE LEARNING · GROUP 10 · DIU</p>
+            <h1 id="aps-page-title">Scania APS Inspection Priorities</h1>
+            <p class="aps-subtitle">Rank truck fault records and identify which ones to inspect
+                first for an air pressure system (APS) fault.</p>
+            <p class="aps-method">Tuned Extra Trees &nbsp;·&nbsp;
+                Validation-selected cutoff <strong>{cutoff:.6f}</strong></p>
+        </section>
+    """)
 
     sample = (ROOT / "scania_demo.csv").read_bytes()
-    source = st.radio("Input data", ["Run sample demo", "Upload a CSV"], horizontal=True)
-    if source == "Run sample demo":
-        records, scores = score_sample(sample)
-    else:
-        file = st.file_uploader("Upload a CSV with all 170 Scania features", type=["csv"])
-        st.download_button("Download sample CSV", sample, file_name="scania_demo.csv", mime="text/csv")
-        if file is None:
-            return
-        if file.size > 8 * 1024**2:
-            st.error("Use a CSV smaller than 8 MB.")
-            return
-        try:
-            records = read_records(file.getvalue(), model["features"])
-            scores = score_records(records, model, nodes)
-        except (UnicodeError, ValueError, csv.Error) as exc:
-            st.error(f"Could not read the CSV. {exc}")
-            return
+    inspection, benchmark = st.tabs(["Inspection workspace", "Model benchmark"])
+    with inspection:
+        with st.container(border=True):
+            st.subheader("Choose records")
+            source = st.radio("Input data", ["Run sample demo", "Upload a CSV"],
+                              horizontal=True, label_visibility="collapsed")
+            if source == "Run sample demo":
+                st.caption("The sample contains 100 Scania records. Flags indicate inspection priority.")
+                records, scores = score_sample(sample)
+            else:
+                records, scores = upload_records(sample, model, nodes)
+        if records is not None:
+            show_inspections(records, scores, model, nodes)
+    with benchmark:
+        show_benchmark(model)
 
-    flagged = scores >= cutoff
-    count_column, flag_column = st.columns(2)
-    count_column.metric("Records scored", len(scores))
-    flag_column.metric("Flagged for APS inspection", int(flagged.sum()))
+
+def upload_records(sample, model, nodes):
+    st.caption("Use a UTF-8 CSV with all 170 Scania features. Maximum 2,000 records and 8 MB.")
+    st.download_button("Download sample CSV", sample, file_name="scania_demo.csv", mime="text/csv")
+    file = st.file_uploader("Upload Scania records", type=["csv"], max_upload_size=8)
+    if file is None:
+        return None, None
+    if file.size > 8 * 1024**2:
+        st.error("Use a CSV smaller than 8 MB.")
+        return None, None
+    try:
+        records = read_records(file.getvalue(), model["features"])
+        return records, score_records(records, model, nodes)
+    except (UnicodeError, ValueError, csv.Error) as exc:
+        st.error(f"Could not read the CSV. {exc}")
+        return None, None
+
+
+def show_inspections(records, scores, model, nodes):
+    flagged = scores >= model["cutoff"]
+    flagged_count = int(flagged.sum())
+    scored_col, flagged_col, below_col = st.columns(3)
+    scored_col.metric("Records scored", f"{len(scores):,}")
+    flagged_col.metric("Flagged for APS inspection", f"{flagged_count:,}")
+    below_col.metric("Below inspection cutoff", f"{len(scores) - flagged_count:,}")
+
     ranked = pd.DataFrame({
         "Record": np.arange(1, len(scores) + 1),
         "APS model score": scores,
         "Inspection status": np.where(flagged, "Flagged for inspection", "Below inspection cutoff"),
     }).sort_values("APS model score", ascending=False, kind="stable")
-    st.subheader("Ranked inspection list")
-    st.dataframe(ranked, hide_index=True, column_config={
-        "APS model score": st.column_config.NumberColumn(format="%.6f")
-    })
-    st.download_button("Download ranked results", ranked.to_csv(index=False).encode(),
-                       file_name="scania_inspection_results.csv", mime="text/csv")
+    with st.container(border=True):
+        st.subheader("Ranked inspection list")
+        flagged_only = st.toggle("Show flagged records only")
+        visible_rows = ranked[ranked["Inspection status"] == "Flagged for inspection"] if flagged_only else ranked
+        if visible_rows.empty:
+            st.info("No records reached the inspection cutoff.")
+        else:
+            st.dataframe(visible_rows, hide_index=True, width="stretch", height=340,
+                         column_config={"APS model score": st.column_config.NumberColumn(format="%.6f")})
+        st.download_button("Download full ranked CSV", ranked.to_csv(index=False).encode(),
+                           file_name="scania_inspection_results.csv", mime="text/csv")
 
-    st.subheader("Inspect a record")
-    record = st.selectbox("Record number", ranked["Record"].to_list())
-    score = scores[record - 1]
-    st.write(f"**APS model score** {score:.6f}")
-    st.write("Flagged for inspection" if flagged[record - 1] else "Below inspection cutoff")
-    indices = [model["features"].index(name) for name in model["top"]]
-    scenarios = np.repeat(records[[record - 1]], len(indices), axis=0)
-    medians = np.asarray(model["median"])
-    scenarios[np.arange(len(indices)), indices] = medians[indices]
-    deltas = score_records(scenarios, model, nodes) - score
-    st.caption("Each row shows the score change after replacing one feature with its training median.")
-    st.dataframe(pd.DataFrame({"Feature": model["top"], "Score change": deltas}),
-                 hide_index=True, column_config={
-                     "Score change": st.column_config.NumberColumn(format="%.4f")
-                 })
+    with st.container(border=True):
+        st.subheader("Inspect a record")
+        detail, explanation = st.columns([1, 2], gap="large")
+        with detail:
+            record = st.selectbox("Record number", ranked["Record"].to_list())
+            score = scores[record - 1]
+            st.metric("APS model score", f"{score:.6f}")
+            if flagged[record - 1]:
+                st.html('<p class="aps-record flagged">Flagged for inspection</p>')
+            else:
+                st.html('<p class="aps-record">Below inspection cutoff</p>')
+        with explanation:
+            st.markdown("**How individual features affect this score**")
+            st.caption("Each bar shows the score change after replacing one feature with its training median.")
+            indices = [model["features"].index(name) for name in model["top"]]
+            scenarios = np.repeat(records[[record - 1]], len(indices), axis=0)
+            scenarios[np.arange(len(indices)), indices] = np.asarray(model["median"])[indices]
+            changes = score_records(scenarios, model, nodes) - score
+            draw_score_changes(model["top"], changes)
 
-    with st.expander("Official UCI benchmark · 16,000 records"):
-        result = model["benchmark"]
-        comparison = []
-        for label, key in [("Saved cutoff", "saved"), ("0.50 cutoff", "default")]:
-            row = result[key]
-            comparison.append({
-                "Decision rule": label, "APS recall": f'{row["tp"] / (row["tp"] + row["fn"]):.2%}',
-                "Missed APS faults": row["fn"], "False positives": row["fp"],
-                "Challenge cost points": row["cost"],
-            })
-        st.dataframe(pd.DataFrame(comparison), hide_index=True)
-        st.caption("Each false positive costs 10 points and each missed fault costs 500. "
-                   "An earlier draft examined the official benchmark labels.")
-        st.markdown("[UCI APS Failure at Scania Trucks](https://doi.org/10.24432/C51S51)")
+
+def draw_score_changes(features, changes):
+    values = pd.DataFrame({"Feature": features, "Score change": changes})
+    values["Direction"] = np.where(changes >= 0, "Increased", "Decreased")
+    chart = alt.Chart(values).mark_bar(cornerRadius=3, size=16).encode(
+        y=alt.Y("Feature:N", sort=features, title=None),
+        x=alt.X("Score change:Q", title="Change in model score", axis=alt.Axis(format=".2f")),
+        color=alt.Color("Direction:N", scale=alt.Scale(
+            domain=["Increased", "Decreased"], range=["#ba651e", "#167378"]
+        ), legend=None),
+        tooltip=["Feature:N", alt.Tooltip("Score change:Q", format="+.4f")],
+    ).properties(height=160)
+    st.altair_chart(chart, width="stretch")
+    with st.expander("Exact score changes"):
+        st.dataframe(values[["Feature", "Score change"]], hide_index=True, width="stretch",
+                     column_config={"Score change": st.column_config.NumberColumn(format="%.4f")})
+
+
+def show_benchmark(model):
+    result = model["benchmark"]
+    saved, default = result["saved"], result["default"]
+    st.subheader("Official UCI benchmark")
+    st.caption("16,000 records · The inspection cutoff was chosen on validation data.")
+    detected_col, recall_col, cost_col = st.columns(3)
+    detected_col.metric("APS faults detected", f'{saved["tp"]} of {saved["tp"] + saved["fn"]}')
+    recall_col.metric("APS recall", f'{saved["tp"] / (saved["tp"] + saved["fn"]):.2%}')
+    cost_col.metric("Challenge cost points", f'{saved["cost"]:,}')
+    st.markdown("**How the inspection cutoff changes results**")
+    rows = []
+    for label, values in [("Validation-selected cutoff", saved), ("0.50 cutoff", default)]:
+        rows.append({
+            "Decision rule": label, "APS faults detected": values["tp"], "Missed APS faults": values["fn"],
+            "False positives": values["fp"], "Challenge cost points": values["cost"],
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.caption("An unnecessary inspection costs 10 challenge points. A missed APS fault costs 500. "
+               "An earlier project draft examined the official benchmark labels.")
+    st.markdown("[UCI APS Failure at Scania Trucks](https://doi.org/10.24432/C51S51)")
 
 
 if __name__ == "__main__":
